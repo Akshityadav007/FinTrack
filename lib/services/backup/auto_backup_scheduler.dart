@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:ui' show DartPluginRegistrant;
 
 import 'package:flutter/foundation.dart';
@@ -14,6 +16,7 @@ import 'backup_service.dart';
 import 'google_drive_backup.dart';
 
 const _autoPassphraseKey = 'fintrack.backup.auto.passphrase.v1';
+const _autoLocalKey = 'fintrack.backup.auto.local-key.v1';
 const _autoEnabledKey = 'fintrack.backup.auto.enabled.v1';
 const _storage = FlutterSecureStorage();
 const _taskName = 'fintrack.daily.encrypted.backup';
@@ -24,13 +27,11 @@ class AutoBackupScheduler {
 
   static Future<bool> get isEnabled async =>
       await _storage.read(key: _autoEnabledKey) == 'true';
+  static Future<String?> get previousRecoveryPassphrase =>
+      _storage.read(key: _autoPassphraseKey);
 
-  static Future<void> enable(String recoveryPassphrase) async {
-    if (recoveryPassphrase.trim().length < 12)
-      throw ArgumentError(
-        'Use a recovery passphrase with at least 12 characters.',
-      );
-    await _storage.write(key: _autoPassphraseKey, value: recoveryPassphrase);
+  static Future<void> enable() async {
+    await _ensureLocalKey();
     await _storage.write(key: _autoEnabledKey, value: 'true');
     await Workmanager().registerPeriodicTask(
       'fintrack-daily-backup',
@@ -45,8 +46,20 @@ class AutoBackupScheduler {
   static Future<void> disable() async {
     await Workmanager().cancelByUniqueName('fintrack-daily-backup');
     await _storage.write(key: _autoEnabledKey, value: 'false');
-    await _storage.delete(key: _autoPassphraseKey);
   }
+}
+
+Future<String> _ensureLocalKey() async {
+  final existing = await _storage.read(key: _autoLocalKey);
+  if (existing != null) {
+    try {
+      if (base64Decode(existing).length == 32) return existing;
+    } catch (_) {}
+  }
+  final bytes = List<int>.generate(32, (_) => Random.secure().nextInt(256));
+  final key = base64Encode(bytes);
+  await _storage.write(key: _autoLocalKey, value: key);
+  return key;
 }
 
 @pragma('vm:entry-point')
@@ -58,15 +71,22 @@ void finTrackBackupDispatcher() {
     if (defaultTargetPlatform == TargetPlatform.android) {
       open.overrideFor(OperatingSystem.android, openCipherOnAndroid);
     }
-    final passphrase = await _storage.read(key: _autoPassphraseKey);
     final enabled = await _storage.read(key: _autoEnabledKey) == 'true';
-    if (!enabled || passphrase == null) return false;
+    if (!enabled) return false;
     AppDatabase? database;
     try {
+      final localKey = await _ensureLocalKey();
       database = await AppDatabase.open();
-      final bytes = await BackupService().createEncryptedBackup(
+      final backup = BackupService();
+      final localBytes = await backup.createDeviceEncryptedBackup(
         database.raw,
-        passphrase,
+        localKey,
+      );
+      final driveSnapshot = await backup.createDriveSnapshot(database.raw);
+      final drive = GoogleDriveBackup();
+      final driveBytes = await drive.encryptBackup(
+        driveSnapshot,
+        interactive: false,
       );
       final support = await getApplicationSupportDirectory();
       final folder = Directory('${support.path}/encrypted-backups');
@@ -74,10 +94,10 @@ void finTrackBackupDispatcher() {
       final day = DateTime.now().toUtc().toIso8601String().substring(0, 10);
       await File(
         '${folder.path}/FinTrack-$day.ftbackup',
-      ).writeAsBytes(bytes, flush: true);
+      ).writeAsBytes(localBytes, flush: true);
       await _pruneLocal(folder);
       try {
-        await GoogleDriveBackup().upload(bytes, interactive: false);
+        await drive.upload(driveBytes, interactive: false);
       } catch (_) {
         // A local encrypted generation is still useful when Google needs renewed consent.
       }

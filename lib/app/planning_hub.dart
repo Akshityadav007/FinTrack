@@ -103,7 +103,7 @@ class PlanningHubState extends State<PlanningHub> {
             subtitle: 'View balances and add financial accounts',
             onTap: () => _accounts(context),
           ),
-          const _GroupLabel('DATA, IMPORT & BACKUP'),
+          const _GroupLabel('DATA & IMPORT'),
           _ActionTile(
             icon: Icons.fact_check_outlined,
             title: 'Review suggestions',
@@ -122,39 +122,12 @@ class PlanningHubState extends State<PlanningHub> {
                 );
             }),
           ),
+          const _GroupLabel('BACKUP & RECOVERY'),
           _ActionTile(
-            icon: Icons.cloud_upload_outlined,
-            title: 'Back up to Google Drive',
-            subtitle: 'Upload an encrypted snapshot through the Drive API',
-            onTap: () => _googleDriveBackup(context),
-          ),
-          _ActionTile(
-            icon: Icons.settings_backup_restore_outlined,
-            title: 'Restore from Google Drive',
-            subtitle:
-                'Choose a Drive backup and recover it with your passphrase',
-            onTap: () => _restoreGoogleDrive(context),
-          ),
-          _ActionTile(
-            icon: Icons.schedule_send_outlined,
-            title: 'Scheduled encrypted backup',
-            subtitle:
-                'Create a daily encrypted local snapshot and upload when Drive is authorized',
-            onTap: () => _scheduledBackup(context),
-          ),
-          _ActionTile(
-            icon: Icons.save_alt_outlined,
-            title: 'Export backup file',
-            subtitle:
-                'Save an encrypted .ftbackup file with the Android document picker',
-            onTap: () => _passphrase(context, restore: false),
-          ),
-          _ActionTile(
-            icon: Icons.file_open_outlined,
-            title: 'Restore backup file',
-            subtitle:
-                'Restore an encrypted .ftbackup file from this device or provider',
-            onTap: () => _passphrase(context, restore: true),
+            icon: Icons.backup_outlined,
+            title: 'Backup & recovery',
+            subtitle: 'Google Drive, daily backups, and encrypted backup files',
+            onTap: () => _backupRecovery(context),
           ),
           const _GroupLabel('PRIVACY & AUTOMATION'),
           _ActionTile(
@@ -1195,6 +1168,8 @@ class PlanningHubState extends State<PlanningHub> {
     final service = ClassificationService();
     var enabled = await service.enabled;
     final controller = TextEditingController(text: await service.apiKey ?? '');
+    var checkingKey = false;
+    String? keyError;
     if (!context.mounted) {
       controller.dispose();
       return;
@@ -1204,44 +1179,116 @@ class PlanningHubState extends State<PlanningHub> {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialog) => AlertDialog(
           title: const Text('AI categorization'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              SwitchListTile(
-                value: enabled,
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Enable optional AI'),
-                subtitle: const Text(
-                  'Only the merchant label is sent. FinTrack falls back to offline rules.',
-                ),
-                onChanged: (value) => setDialog(() => enabled = value),
-              ),
-              if (enabled)
-                TextField(
-                  controller: controller,
-                  obscureText: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Gemini API key',
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SwitchListTile(
+                  value: enabled,
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Enable optional AI'),
+                  subtitle: const Text(
+                    'Only the merchant label is sent. FinTrack falls back to offline rules.',
                   ),
+                  onChanged: checkingKey
+                      ? null
+                      : (value) => setDialog(() {
+                          enabled = value;
+                          keyError = null;
+                        }),
                 ),
-              const SizedBox(height: 8),
-              const Text(
-                'External AI providers may retain prompts under their own terms. Use this only if you accept sending merchant names for classification.',
-                style: TextStyle(fontSize: 12),
-              ),
-            ],
+                if (enabled)
+                  TextField(
+                    controller: controller,
+                    obscureText: true,
+                    enabled: !checkingKey,
+                    onChanged: (_) {
+                      if (keyError != null) {
+                        setDialog(() => keyError = null);
+                      }
+                    },
+                    decoration: const InputDecoration(
+                      labelText: 'Gemini API key',
+                    ),
+                  ),
+                if (keyError != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          Icons.error_outline_rounded,
+                          size: 18,
+                          color: Theme.of(ctx).colorScheme.error,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            keyError!,
+                            style: TextStyle(
+                              color: Theme.of(ctx).colorScheme.error,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                const SizedBox(height: 8),
+                const Text(
+                  'External AI providers may retain prompts under their own terms. Use this only if you accept sending merchant names for classification.',
+                  style: TextStyle(fontSize: 12),
+                ),
+              ],
+            ),
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.pop(ctx),
+              onPressed: checkingKey ? null : () => Navigator.pop(ctx),
               child: const Text('Cancel'),
             ),
             FilledButton(
-              onPressed: () async {
-                await service.configure(enabled: enabled, key: controller.text);
-                if (ctx.mounted) Navigator.pop(ctx);
-              },
-              child: const Text('Save'),
+              onPressed: checkingKey
+                  ? null
+                  : () async {
+                      if (!enabled) {
+                        await service.configure(enabled: false);
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        if (mounted) _message('Gemini categorization is off.');
+                        return;
+                      }
+                      setDialog(() {
+                        checkingKey = true;
+                        keyError = null;
+                      });
+                      try {
+                        await service.validateApiKey(controller.text);
+                        await service.configure(
+                          enabled: true,
+                          key: controller.text,
+                        );
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        if (mounted) {
+                          _message('Gemini API key verified and saved.');
+                        }
+                      } catch (error) {
+                        if (ctx.mounted) {
+                          setDialog(() {
+                            checkingKey = false;
+                            keyError = error is GeminiApiKeyException
+                                ? error.message
+                                : 'The key could not be verified or saved. Try again.';
+                          });
+                        }
+                      }
+                    },
+              child: checkingKey
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Text(enabled ? 'Test & Save' : 'Turn off'),
             ),
           ],
         ),
@@ -1266,18 +1313,130 @@ class PlanningHubState extends State<PlanningHub> {
     ),
   );
 
-  Future<String?> _askRecoveryPassphrase(BuildContext context) async {
+  Future<void> _backupRecovery(BuildContext context) async {
+    final scheduled = await AutoBackupScheduler.isEnabled;
+    if (!context.mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 8, 18, 20),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const _PlanSheetHeader(
+                  icon: Icons.backup_outlined,
+                  title: 'Backup & recovery',
+                  subtitle:
+                      'Backups are encrypted automatically using your Google account.',
+                ),
+                _ActionTile(
+                  icon: Icons.cloud_upload_outlined,
+                  title: 'Back up to Google Drive',
+                  subtitle: 'Sign in and save an encrypted backup to Drive',
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    _googleDriveBackup(context);
+                  },
+                ),
+                _ActionTile(
+                  icon: Icons.cloud_download_outlined,
+                  title: 'Restore from Google Drive',
+                  subtitle:
+                      'Choose a backup; same-account decryption is automatic',
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    _restoreGoogleDrive(context);
+                  },
+                ),
+                _ActionTile(
+                  icon: Icons.schedule_send_outlined,
+                  title: scheduled
+                      ? 'Daily backup is on'
+                      : 'Set up daily backup',
+                  subtitle: scheduled
+                      ? 'Tap to manage or turn it off'
+                      : 'Runs when Android and network conditions allow',
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    _scheduledBackup(context);
+                  },
+                ),
+                _ActionTile(
+                  icon: Icons.folder_open_outlined,
+                  title: 'Backup files',
+                  subtitle: 'Import or export an encrypted file',
+                  onTap: () {
+                    Navigator.pop(sheetContext);
+                    _backupFileOptions(context);
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _backupFileOptions(BuildContext context) async {
+    final action = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('Encrypted backup file'),
+        children: [
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const ListTile(
+              leading: Icon(Icons.save_alt_outlined),
+              title: Text('Export backup file'),
+              subtitle: Text('Save a .ftbackup file'),
+            ),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const ListTile(
+              leading: Icon(Icons.file_open_outlined),
+              title: Text('Restore backup file'),
+              subtitle: Text('Open a .ftbackup file'),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (action == null || !context.mounted) return;
+    await _passphrase(context, restore: action);
+  }
+
+  Future<String?> _askRecoveryPassphrase(
+    BuildContext context, {
+    String? explanation,
+  }) async {
     final controller = TextEditingController();
     final value = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Backup recovery key'),
-        content: TextField(
-          controller: controller,
-          obscureText: true,
-          decoration: const InputDecoration(
-            labelText: 'Passphrase (12+ characters)',
-          ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              explanation ??
+                  'This passphrase encrypts the backup file. You will need the same passphrase to restore it.',
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: controller,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: 'Recovery passphrase (12+ characters)',
+              ),
+            ),
+          ],
         ),
         actions: [
           TextButton(
@@ -1296,15 +1455,14 @@ class PlanningHubState extends State<PlanningHub> {
   }
 
   Future<void> _googleDriveBackup(BuildContext context) async {
-    final passphrase = await _askRecoveryPassphrase(context);
-    if (passphrase == null) return;
     await _run(() async {
-      final bytes = await BackupService().createEncryptedBackup(
-        widget.db,
-        passphrase,
-      );
-      await GoogleDriveBackup().upload(bytes);
-      _message('Encrypted backup uploaded to Google Drive.');
+      final drive = GoogleDriveBackup();
+      final account = await drive.connect();
+      if (account == null || !context.mounted) return;
+
+      final snapshot = await BackupService().createDriveSnapshot(widget.db);
+      await drive.uploadAccountEncryptedBackup(snapshot);
+      _message('Encrypted backup saved to Google Drive.');
     });
   }
 
@@ -1341,98 +1499,84 @@ class PlanningHubState extends State<PlanningHub> {
       ),
     );
     if (selected == null || !context.mounted) return;
-    final passphrase = await _askRecoveryPassphrase(context);
-    if (passphrase == null) return;
     await _run(() async {
-      final data = await service.download(selected['id']!);
-      await BackupService().restoreFromBytes(widget.db, passphrase, data);
-      _message('Drive backup restored.');
+      final downloaded = await service.download(selected['id']!);
+      final data = await service.decryptBackup(downloaded);
+      final backupService = BackupService();
+      String? passphrase;
+      if (backupService.requiresPassphrase(data)) {
+        final previousPassphrase =
+            await AutoBackupScheduler.previousRecoveryPassphrase;
+        if (previousPassphrase != null) {
+          try {
+            await backupService.restoreFromBytes(
+              widget.db,
+              previousPassphrase,
+              data,
+            );
+            _message('Older backup restored using its saved recovery key.');
+            return;
+          } catch (_) {
+            // This backup may have been created with a different phrase.
+          }
+        }
+        passphrase = await _askRecoveryPassphrase(
+          context,
+          explanation:
+              'This older backup was encrypted with a recovery passphrase. Enter the same passphrase used when it was created.',
+        );
+        if (passphrase == null || !context.mounted) return;
+      }
+      await backupService.restoreFromBytes(widget.db, passphrase, data);
+      _message('Backup restored from Google Drive.');
     });
   }
 
   Future<void> _scheduledBackup(BuildContext context) async {
-    var enabled = await AutoBackupScheduler.isEnabled;
-    final controller = TextEditingController();
-    if (!context.mounted) {
-      controller.dispose();
-      return;
-    }
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialog) => AlertDialog(
-          title: const Text('Scheduled encrypted backup'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                value: enabled,
-                title: const Text('Daily backup'),
-                subtitle: const Text(
-                  'Android runs this on its schedule, usually with network access.',
-                ),
-                onChanged: (v) => setDialog(() => enabled = v),
-              ),
-              if (enabled)
-                TextField(
-                  controller: controller,
-                  obscureText: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Recovery passphrase (12+ characters)',
-                  ),
-                ),
-              if (enabled)
-                const Padding(
-                  padding: EdgeInsets.only(top: 8),
-                  child: Text(
-                    'The passphrase is stored in Android secure storage for unattended encryption. Keep a separate copy to restore on a new device.',
-                    style: TextStyle(fontSize: 12),
-                  ),
-                ),
-            ],
+    final enabled = await AutoBackupScheduler.isEnabled;
+    if (!context.mounted) return;
+
+    if (enabled) {
+      final disable = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Daily backup is on'),
+          content: const Text(
+            'FinTrack encrypts Drive backups with a key stored in this app’s private Google Drive data. Local copies use a separate Android secure-storage key.',
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel'),
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Keep on'),
             ),
-            FilledButton(
-              onPressed: () async {
-                try {
-                  if (enabled) {
-                    if (controller.text.trim().length < 12)
-                      throw ArgumentError(
-                        'Enter a passphrase with at least 12 characters.',
-                      );
-                    final account = await GoogleDriveBackup().connect();
-                    if (account == null)
-                      throw StateError('Google sign-in was canceled.');
-                    await AutoBackupScheduler.enable(controller.text);
-                  } else {
-                    await AutoBackupScheduler.disable();
-                  }
-                  if (ctx.mounted) Navigator.pop(ctx);
-                  if (mounted)
-                    _message(
-                      enabled
-                          ? 'Daily backup scheduled.'
-                          : 'Scheduled backup disabled.',
-                    );
-                } catch (error) {
-                  if (ctx.mounted)
-                    ScaffoldMessenger.of(
-                      ctx,
-                    ).showSnackBar(SnackBar(content: Text(error.toString())));
-                }
-              },
-              child: const Text('Save'),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Turn off'),
             ),
           ],
         ),
-      ),
-    );
-    controller.dispose();
+      );
+      if (disable != true) return;
+      await _run(() async {
+        await AutoBackupScheduler.disable();
+        _message('Daily backup turned off.');
+      });
+      return;
+    }
+
+    await _run(() async {
+      final drive = GoogleDriveBackup();
+      final account = await drive.connect();
+      if (account == null || !context.mounted) {
+        if (context.mounted) _message('Google sign-in was canceled.');
+        return;
+      }
+
+      final snapshot = await BackupService().createDriveSnapshot(widget.db);
+      await drive.uploadAccountEncryptedBackup(snapshot);
+      await AutoBackupScheduler.enable();
+      _message('Encrypted backup saved to Drive. Daily backups are scheduled.');
+    });
   }
 
   Future<void> _appLockSettings(BuildContext context) async {
