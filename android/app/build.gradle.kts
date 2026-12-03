@@ -12,6 +12,23 @@ val signingPropertiesFile = rootProject.file("key.properties")
 if (signingPropertiesFile.exists()) {
     signingPropertiesFile.inputStream().use(signingProperties::load)
 }
+val releaseStoreFile = signingProperties.getProperty("storeFile")?.let {
+    rootProject.file(it)
+}
+val releaseStorePassword = signingProperties.getProperty("storePassword")
+val releaseKeyAlias = signingProperties.getProperty("keyAlias")
+val releaseKeyPassword = signingProperties.getProperty("keyPassword")
+val hasReleaseSigning = releaseStoreFile?.isFile == true &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank()
+
+if (!hasReleaseSigning) {
+    logger.warn(
+        "No valid android/key.properties keystore was found. " +
+            "This local release APK will use the debug signing key and is not suitable for Play Store distribution."
+    )
+}
 
 android {
     namespace = "com.fintrack.app"
@@ -38,19 +55,21 @@ android {
     }
 
     signingConfigs {
-        create("release") {
-            storeFile = signingProperties.getProperty("storeFile")?.let {
-                rootProject.file(it)
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
             }
-            storePassword = signingProperties.getProperty("storePassword")
-            keyAlias = signingProperties.getProperty("keyAlias")
-            keyPassword = signingProperties.getProperty("keyPassword")
         }
     }
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("release")
+            signingConfig = signingConfigs.getByName(
+                if (hasReleaseSigning) "release" else "debug"
+            )
         }
     }
 }
